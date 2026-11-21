@@ -3570,7 +3570,7 @@
 
 const STORAGE_KEY = "perseus-v1";
 const LEGACY_STORAGE_KEYS = ["adaptive-coach-v1"]; // old keys to migrate from
-const DEFAULT_PROFILE = { weightUnit:"kg", name:"", experience:"beginner", apiKey:"", aiModel:"openai/gpt-oss-20b", autoApply:false, lastSessionType:"hypertrophy", defaultSessionType:"hypertrophy", bodyWeight:null, heightCm:null, age:null, theme:"heritage", loggingMode:false, repZones:null };
+const DEFAULT_PROFILE = { weightUnit:"kg", name:"", experience:"beginner", apiKey:"", aiModel:"openai/gpt-oss-20b", autoApply:false, lastSessionType:"hypertrophy", defaultSessionType:"hypertrophy", bodyWeight:null, heightCm:null, age:null, theme:"heritage", loggingMode:false, syncExercises:true, repZones:null };
 /* Color themes (Settings → Appearance). Swatch dots preview each palette;
    applyTheme() maps the saved id onto <html data-theme>, whose CSS blocks
    redefine the same semantic tokens. Unknown ids fall back to heritage. */
@@ -3968,7 +3968,7 @@ function setLadderTxt(de){
 }
 
 /* =========================================================================
-   SHARED EXERCISE PLANS (cross-routine sync)
+   SHARED EXERCISE PLANS (cross-routine sync, on by default)
    -------------------------------------------------------------------------
    An exercise's prescription (set count, per-set reps/time, set types, and
    working weight) is shared across every routine that includes it. The
@@ -3977,6 +3977,13 @@ function setLadderTxt(de){
    routine) propagates to every other routine so the same movement always
    prescribes the same work. Per-day `focus` (hybrid days) stays local.
    ========================================================================= */
+/* Settings → Exercise plans: on (default) one movement's prescription is
+   shared by every routine. Off, each routine keeps its own sets, reps, set
+   types and weights. The library's ex.plan still records the last edited copy
+   so adding the movement to another routine has something to prefill from. */
+function syncExercisePlansAcrossRoutines(){
+  return !(state && state.profile && state.profile.syncExercises === false);
+}
 function normalizePlan(ex, de){
   const n = Math.max(1, de.targetSets || 1);
   const plan = { targetSets:n, reps:de.reps, time:de.time, weight:de.weight,
@@ -4002,9 +4009,14 @@ function normalizePlan(ex, de){
 /* The current shared plan for an exercise: the canonical copy if one has been
    written, otherwise derived from the first routine that includes it (legacy
    data saved before sync existed), otherwise null. */
-function exercisePlan(exId){
+function exercisePlan(exId, dayId){
   const ex = getEx(exId);
   if (!ex) return null;
+  if (!syncExercisePlansAcrossRoutines() && dayId){
+    const d = getDay(dayId);
+    const de = d ? (d.exercises||[]).find(x => x.exId === exId) : null;
+    return de ? normalizePlan(ex, de) : null;
+  }
   if (ex.plan) return ex.plan;
   for (const d of state.days){
     const de = d.exercises.find(x => x.exId === exId);
@@ -4036,6 +4048,7 @@ function syncExercisePlan(exId, sourceDe){
   if (!ex || !sourceDe) return;
   const plan = normalizePlan(ex, sourceDe);
   ex.plan = plan;
+  if (!syncExercisePlansAcrossRoutines()) return; // per-routine mode: no propagation
   state.days.forEach(d => {
     d.exercises.forEach(de => {
       if (de.exId === exId && de !== sourceDe) applyPlanToEntry(de, ex, plan);
@@ -4050,6 +4063,7 @@ function syncExercisePlan(exId, sourceDe){
    so it can run during loadState before the global `state` is assigned. */
 function unifyExercisePlans(s){
   if (!s || !Array.isArray(s.exercises) || !Array.isArray(s.days)) return;
+  if (s.profile && s.profile.syncExercises === false) return; // routines keep their own plans
   s.exercises.forEach(ex => {
     if (!ex) return;
     const copies = [];
@@ -7229,6 +7243,11 @@ function openAddEx(dayId, exId){
   function updateSyncNote(ex){
     const note = $("#add-sync-note", host);
     if (!note) return;
+    if (!syncExercisePlansAcrossRoutines()){
+      if (editing) note.textContent = "This routine keeps its own plan. Saving changes only "+day.name+".";
+      else note.textContent = "This routine keeps its own plan. Other routines are not affected.";
+      return;
+    }
     if (editing){
       note.textContent = "This plan is shared across routines. Saving updates the exercise everywhere it appears.";
       return;
@@ -7283,7 +7302,7 @@ function openAddEx(dayId, exId){
     // the last session on this routine beat the stored target, the input shows
     // that PR ("beat N"), so the edit form matches the routine list + Log tab.
     // Only upward: a bad day never lowers the inputs.
-    const shared = exercisePlan(editing.exId);
+    const shared = exercisePlan(editing.exId, dayId);
     const base = shared ? shared : editing;
     const baseSetsEl = $("#add-ex-sets", host);
     if (baseSetsEl) baseSetsEl.value = base.targetSets || 3;
@@ -8756,7 +8775,7 @@ function restoreSessionPlans(ses){
     if (touched){
       restored++;
       const ex = getEx(oldId);
-      if (ex && u.prePlan !== undefined){
+      if (ex && u.prePlan !== undefined && syncExercisePlansAcrossRoutines()){
         if (u.prePlan === null) delete ex.plan;
         else ex.plan = JSON.parse(JSON.stringify(u.prePlan));
       }
@@ -9519,7 +9538,7 @@ function recAct(ds, actVal){
           de.modifiedAt = Date.now();
           syncExercisePlan(exId, de);
           const nm = getEx(exId) ? getEx(exId).name : "Exercise";
-          toast("Applied. "+nm+" updated in every routine.");
+          toast(syncExercisePlansAcrossRoutines() ? ("Applied. "+nm+" updated in every routine.") : ("Applied. "+nm+" updated in this routine."));
         }
         if (session){
           if (!Array.isArray(session.planUndo)) session.planUndo = [];
@@ -10502,7 +10521,7 @@ function builderPreviewHtml(){
     '<div class="bld-prep">'+d.cooldown.map(x=>'<span>'+esc(x)+'</span>').join("")+'</div>'+
   '</div></div>'+
   (b.aiNote?'<p class="bld-ai-note">'+esc(b.aiNote)+'</p>':"")+
-  '<p class="bld-save-note">Saving writes this as a routine in Workouts. Targets sync to any routine that already uses the same movement; every set stays editable.'+
+  '<p class="bld-save-note">Saving writes this as a routine in Workouts. Targets prefill from the movement\u2019s current plan; every set stays editable.'+
     ((d.newExercises && d.newExercises.length) ? ' The ' + d.newExercises.length + ' AI-written movement' + (d.newExercises.length===1?"":"s") + ' here join your library and stay unless you delete this routine without editing it.' : "")+'</p>';
   return html;
 }
@@ -12284,6 +12303,16 @@ function renderSettings(){
         '<button class="btn" id="set-logging-save">Save logging preference</button>'+
       '</div>'+
       '</div>'+
+      '<div class="cell s5"><div class="card"><h3>Exercise plans</h3>'+
+        '<p class="micro">By default one exercise\u2019s sets, reps, set types and weights are shared by every routine that uses it, so a movement always prescribes the same work. Turn this off to give each routine its own prescription.</p>'+
+        '<label class="ex-weightable-row" style="display:flex;margin:.8rem 0">'+
+          '<input type="checkbox" id="set-sync-ex"'+(syncExercisePlansAcrossRoutines()?" checked":"")+'/>'+
+          '<span>Sync exercise plans across routines</span>'+
+        '</label>'+
+        '<p class="micro">Either way, the logger still shows the reps and weight from the last time you did the movement.</p>'+
+        '<button class="btn" id="set-sync-save">Save plan preference</button>'+
+      '</div>'+
+      '</div>'+
       '<div class="cell s12"><div class="card"><h3>Coaching a friend</h3>'+
         '<p class="micro">A space of its own, kept apart from your training. Open the link your friend sends, review their sessions and send back next session\u2019s reps, seconds and load. Or share your training with a coach and apply the plan they send you.</p>'+
         '<div class="btn-row"><button class="btn primary" id="set-coach-open">Open coaching</button>'+
@@ -12343,6 +12372,17 @@ function renderSettings(){
   $("#set-logging-save", s).addEventListener("click", ()=>{
     prof.loggingMode = !!$("#set-logging", s).checked;
     saveState(); toast(prof.loggingMode ? "Logging mode on. Rest timers enabled." : "Logging mode off. Quiet data entry."); renderSettings();
+  });
+  $("#set-sync-save", s).addEventListener("click", ()=>{
+    const on = !!$("#set-sync-ex", s).checked;
+    const was = syncExercisePlansAcrossRoutines();
+    prof.syncExercises = on;
+    // Turning sync back on converges the divergent per-routine copies onto the
+    // most recently edited plan (the same rule the load-time migration uses).
+    if (on && !was) unifyExercisePlans(state);
+    saveState();
+    toast(on ? "Exercise plans sync across routines again." : "Each routine now keeps its own exercise plans.");
+    renderSettings(); render();
   });
   $("#set-zones-save", s).addEventListener("click", ()=>{
     const next = {};
@@ -13795,7 +13835,7 @@ function sharePlanImport(payload, opts){
   const day = { id: "day-" + shareMintId(next, taken), name: wantName,
     type: payload.type, exercises: [], supersets: [] };
   const daySeen = {};
-  const copySharedTargets = (de, en, ex)=>{
+  const copySharedTargets = (de, en, ex, keepCanonical)=>{
     if (en.reps != null) de.reps = en.reps;
     if (en.time != null) de.time = en.time;
     if (en.weight != null) de.weight = shareConvertWeight(en.weight, payload.unit, unitNow);
@@ -13804,7 +13844,7 @@ function sharePlanImport(payload, opts){
     if (en.setTypes) de.setTypes = en.setTypes.slice();
     if (en.setWeights) de.setWeights = en.setWeights.map(v=>shareConvertWeight(v, payload.unit, unitNow));
     if (en.focus && day.type === "hybrid") de.focus = en.focus;
-    ex.plan = normalizePlan(ex, de);
+    if (!keepCanonical) ex.plan = normalizePlan(ex, de);
   };
   payload.entries.forEach(en=>{
     const r = refs[en.ref];
@@ -13813,6 +13853,13 @@ function sharePlanImport(payload, opts){
     daySeen[r.ex.id] = true;
     const de = { exId: r.ex.id, targetSets: en.targetSets, modifiedAt: Date.now() };
     if (r.isNew){ copySharedTargets(de, en, r.ex); day.exercises.push(de); return; }
+    // Per-routine mode: this imported routine adopts the shared targets while
+    // every other routine keeps its own copy, and the canonical plan is untouched.
+    if (!syncExercisePlansAcrossRoutines()){
+      copySharedTargets(de, en, r.ex, true);
+      day.exercises.push(de);
+      return;
+    }
     // an exercise the user already owns keeps their own prescription: in this
     // app one movement's sets are shared by every routine that contains it
     const localCopy = next.days.map(d=>(d.exercises || []).find(x=>x.exId === r.ex.id)).filter(Boolean)[0];
@@ -14285,7 +14332,7 @@ function coachBuildAthletePayload(){
     const ex = (d.exercises || []).slice(0, SHARE_MAX_EXERCISES).map(de=>{
       const x = getEx(de.exId);
       if (!x) return null;
-      const p = (x.plan) ? x.plan : normalizePlan(x, de);
+      const p = (syncExercisePlansAcrossRoutines() && x.plan) ? x.plan : normalizePlan(x, de);
       const n = Math.max(1, p.targetSets || de.targetSets || 1);
       const o = { n: shareCleanText(x.name, 80), m: x.mode || "reps", wa: x.weightAvailable ? 1 : 0, ps: x.perSide ? 1 : 0, s: n };
       if ((x.mode || "reps") === "time"){ o.ti = p.time != null ? p.time : null; o.st = coachSetList(p.setTimes, n); }
@@ -14791,7 +14838,7 @@ function coachFindDay(st, name){
 }
 function coachMergedPlan(ex, de, pe, fromUnit, unitNow){
   const n = Math.max(1, de.targetSets || 1);
-  const cur = ex.plan ? ex.plan : normalizePlan(ex, de);
+  const cur = (syncExercisePlansAcrossRoutines() && ex.plan) ? ex.plan : normalizePlan(ex, de);
   const conv = fromUnit !== unitNow;
   const mk = (src, fb, isWeight, step)=>{
     const arr = [];
@@ -14842,7 +14889,7 @@ function coachPlanPreview(plan){
       });
       const ex = de ? getEx(de.exId) : null;
       if (!de || !ex){ out.skipped.push(pe.name); return; }
-      const cur = ex.plan || normalizePlan(ex, de);
+      const cur = (syncExercisePlansAcrossRoutines() && ex.plan) || normalizePlan(ex, de);
       const merged = coachMergedPlan(ex, de, pe, plan.unit, unitNow);
       rows.push({ name: ex.name, from: coachDoseText(ex, cur, unitNow), to: coachDoseText(ex, merged, unitNow) });
     });
@@ -14855,6 +14902,7 @@ function coachSyncPlanIn(next, exId, sourceDe){
   if (!ex || !sourceDe) return;
   const plan = normalizePlan(ex, sourceDe);
   ex.plan = plan;
+  if (!syncExercisePlansAcrossRoutines()) return; // per-routine mode: touch only the named routine
   (next.days || []).forEach(d=>(d.exercises || []).forEach(de=>{
     if (de.exId === exId && de !== sourceDe) applyPlanToEntry(de, ex, plan);
   }));

@@ -202,6 +202,13 @@ Non-goals for now: chat as a nav tab; chat writing to the plan; markdown renderi
 5. **Digest generation cost** — a digest turn is itself a request. Generate it lazily (once, when the first turn is dropped) or fold it into the next request's system message by asking the model to summarise cheaply at the end of each reply?
 6. **v1 scope confirmation** — is one-shot "ask about this" worth shipping alone, or does the feature only feel real as chat (v2), making v1 a stepping stone rather than a release?
 
+### Implementation decisions
+
+Recorded here as they are agreed, so the questions above stop being open.
+
+1. **Scope of the first version (Q6): option C.** The panel ships as one-shot "Ask about this" - one attachment, one question, one answer, no visible transcript - but the call path is built for conversation from day one: messages go out as a `messages[]` array, and a streaming reader with abort support sits beside `groqJson`. Reasoning: the panel, the `attach.*` compilers, the token estimate and the error copy are shared by v1 and v2, so only the transport differs; and a spinner on a slow reply is what triggers the retries that burn TPM.
+2. **Chat model (Q1): option C.** Chat gets its own `state.profile.chatModel`, defaulting to `openai/gpt-oss-120b` and falling back to `GROQ_MODEL` when the stored id is unknown, resolved exactly as the coach resolves its model today. The Settings picker gains a chat row; `state.profile.aiModel` remains the coach's model. Consequence: the chat ceiling is the 120b figure already confirmed in section 5 (30 RPM, 1,000 RPD, 8K TPM, 200K TPD), so the budget bar can be exact from day one and the unverified 20b numbers stop blocking anything. If a user switches chat to a model with no recorded limits, that entry uses a conservative fallback and the bar says it is an estimate.
+
 ---
 
 ## 10. One-line pitch
