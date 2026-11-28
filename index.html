@@ -1672,6 +1672,21 @@
   .set-cell.partial { border-color: var(--amber-line); background: linear-gradient(180deg, #fbf4e2, var(--amber-soft)); box-shadow: 0 14px 30px -20px rgba(143,106,28,.5); overflow: visible; }
   .set-cell.partial::before { transform: scaleX(1); background: linear-gradient(90deg, var(--amber), #c9a44e); }
   .set-cell.partial .set-top { padding-right: 1.4rem; }
+  /* Dark themes: the light-theme washes (a near-white top stop) would drop white
+     cell text to ~1.1:1. Re-derive them from the theme's own surface + status
+     color, so the fill stays a tinted glow and text keeps AA contrast. */
+  html[data-theme="midnight"] .set-cell.done, html[data-theme="ocean"] .set-cell.done {
+    background:
+      radial-gradient(140% 130% at 100% 0%, color-mix(in srgb, var(--green) 24%, transparent) 0%, transparent 62%),
+      linear-gradient(180deg, color-mix(in srgb, var(--green) 14%, var(--surface)), color-mix(in srgb, var(--green) 7%, var(--surface)));
+    box-shadow: 0 14px 30px -24px rgba(0,0,0,.9), inset 0 1px 0 color-mix(in srgb, var(--green) 24%, transparent);
+  }
+  html[data-theme="midnight"] .set-cell.partial, html[data-theme="ocean"] .set-cell.partial {
+    background:
+      radial-gradient(140% 130% at 100% 0%, color-mix(in srgb, var(--amber) 26%, transparent) 0%, transparent 62%),
+      linear-gradient(180deg, color-mix(in srgb, var(--amber) 15%, var(--surface)), color-mix(in srgb, var(--amber) 7%, var(--surface)));
+    box-shadow: 0 14px 30px -24px rgba(0,0,0,.9), inset 0 1px 0 color-mix(in srgb, var(--amber) 26%, transparent);
+  }
   /* The yellow "!" badge; hovering or focusing it explains what is still missing. */
   .set-warn {
     position: absolute; top: .55rem; right: .6rem; z-index: 4;
