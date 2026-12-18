@@ -584,6 +584,8 @@
   .set-type-badge.warmup { color: #44597f; background: #e8edf5; border-color: #ccd7ea; }
   .set-type-badge.drop { color: #8a4a1e; background: #f6e7d8; border-color: #e8cdb2; }
   .set-type-badge.failure { color: var(--accent); background: #f7e4da; border-color: #ecc6b2; }
+  .set-type-badge.left { color: #2f6b4f; background: #e4f2e9; border-color: #bfdccb; }
+  .set-type-badge.right { color: #4d3f8a; background: #ece9f7; border-color: #d3cdec; }
   .set-chip.type { border-color: var(--accent-line); color: var(--accent); }
 
   /* ---------- Toolbar / search ---------- */
@@ -3960,11 +3962,31 @@ function restDone(){
    sets, warm-ups). 'regular' is the default and never needs to be stored. */
 const SET_TYPES = {
   regular: { label:"Regular",  tag:"SET",   desc:"Standard working set to the target." },
+  left:    { label:"Left set", tag:"L",     desc:"One-side set on a single-arm / single-leg exercise. Counts the left side once.", sideOnly:true },
+  right:   { label:"Right set",tag:"R",     desc:"One-side set on a single-arm / single-leg exercise. Counts the right side once.", sideOnly:true },
   warmup:  { label:"Warm-up",  tag:"WARM",  desc:"Light prep set, never counted toward progression." },
   drop:    { label:"Drop set", tag:"DROP",  desc:"Take the set to failure, drop the load, keep going." },
   failure: { label:"Failure",  tag:"FAIL",  desc:"AMRAP. Go to complete muscular failure; no fixed rep target." },
 };
 function setTypeOf(de, i){ return (de && de.setTypes && de.setTypes[i]) || "regular"; }
+/* Left/Right sets only make sense on a per-side (single-arm / single-leg) exercise. */
+function setTypeAllowedFor(ex, t){
+  if (!SET_TYPES[t]) return false;
+  if (!SET_TYPES[t].sideOnly) return true;
+  return !!(ex && ex.perSide && ex.mode!=="time");
+}
+function setTypeOptionsFor(ex){
+  return Object.keys(SET_TYPES).filter(t => setTypeAllowedFor(ex, t));
+}
+/* If an exercise stops being per-side, its Left/Right sets fall back to Regular. */
+function sanitizeSideSetTypesForExercise(ex){
+  if (!ex || (ex.perSide && ex.mode!=="time")) return;
+  const fix = arr => Array.isArray(arr) ? arr.map(t => (SET_TYPES[t] && SET_TYPES[t].sideOnly) ? "regular" : t) : arr;
+  if (ex.plan && Array.isArray(ex.plan.setTypes)) ex.plan.setTypes = fix(ex.plan.setTypes);
+  ((typeof state !== "undefined" && state && state.days) || []).forEach(d => (d.exercises || []).forEach(de => {
+    if (de.exId === ex.id && Array.isArray(de.setTypes)) de.setTypes = fix(de.setTypes);
+  }));
+}
 /* per-set working weight: falls back to the single entry weight when no per-set array exists */
 function setWeightOf(de, i){
   if (de && Array.isArray(de.setWeights) && de.setWeights[i]!=null && de.setWeights[i]!=="") return +de.setWeights[i];
@@ -4011,8 +4033,9 @@ function normalizePlan(ex, de){
     plan.setReps = Array.isArray(de.setReps) ? de.setReps.slice()
       : Array.from({length:n}, () => de.reps || (ex && ex.defaultReps) || 8);
   }
-  plan.setTypes = Array.isArray(de.setTypes) ? de.setTypes.slice()
+  const rawTypes = Array.isArray(de.setTypes) ? de.setTypes.slice()
     : Array.from({length:n}, () => "regular");
+  plan.setTypes = rawTypes.map(t => setTypeAllowedFor(ex, t) ? t : "regular");
   if (usesWeightFor(ex)){
     const wFallback = (de.weight!=null && de.weight!=="") ? +de.weight : ((ex && ex.defaultWeight)||0);
     plan.setWeights = Array.isArray(de.setWeights) && de.setWeights.length
@@ -4568,7 +4591,7 @@ function lastLoggedForExerciseSet(exId, setIndex){
       if (!best || t>best.t){
         best = { t, setIndex:si, reps, time,
           weight:(c.weight==null || c.weight==="") ? null : +c.weight,
-          dateISO:s.dateISO || "" };
+          type:c.type || "regular", dateISO:s.dateISO || "" };
       }
     });
   });
@@ -4579,7 +4602,8 @@ function lastLoggedTxt(ex, last){
   if (!ex || !last) return "";
   if (ex.mode==="time") return "Previous: "+(last.time!=null ? last.time+"s" : (last.reps!=null ? last.reps+"×" : "n/a"));
   const w = last.weight;
-  return "Previous: "+last.reps+"×"+(w ? fmtWeight(w)+weightUnit() : "");
+  const side = (last.type==="left"||last.type==="right") ? " · "+last.type : "";
+  return "Previous: "+last.reps+"×"+(w ? fmtWeight(w)+weightUnit() : "")+side;
 }
 function lastLogHtml(ex, setIndex){
   const last = ex ? lastLoggedForExerciseSet(ex.id, setIndex) : null;
@@ -4602,10 +4626,11 @@ function setPlanTxt(de, ex, i, dayId){
   }
   if (st==="warmup") return "light warm-up";
   const w = setWeightOf(de, i);
-  const ps = perSideSuffix(ex);
+  const sideTag = (st==="left"||st==="right") ? " · "+st : "";
+  const ps = sideTag ? "" : perSideSuffix(ex);
   const base = ex.mode==="time" ? (setTarget(de,"time",i)+'s')
     : (w ? (setTarget(de,"reps",i)+'×'+fmtWeight(w)+' '+weightUnit()+ps) : (setTarget(de,"reps",i)+' reps'+ps));
-  const baseTxt = st==="drop" ? base+" · drop" : base;
+  const baseTxt = (st==="drop" ? base+" · drop" : base) + sideTag;
   // Any set type: when the last session on this routine beat the stored target,
   // show the PR to beat (same in the logger and the Workouts editor).
   // Only upward: a bad day never lowers the target; the coach handles misses.
@@ -4689,7 +4714,7 @@ function equipmentTags(ex){
   return (ex.equipment||[]).map(e=>'<span class="pill">'+esc(map[e]||e)+'</span>').join(" ");
 }
 function perSidePill(ex){
-  return (ex && ex.perSide && ex.mode!=="time") ? ' <span class="pill" title="Reps are per side: 6 means 6 left + 6 right, and volume counts both sides">per side</span>' : '';
+  return (ex && ex.perSide && ex.mode!=="time") ? ' <span class="pill" title="Reps are per side: 6 means 6 left + 6 right, and volume counts both sides. Left/Right sets log one side only and count that side once.">per side</span>' : '';
 }
 function perSideSuffix(ex){ return (ex && ex.perSide && ex.mode!=="time") ? " /side" : ""; }
 
@@ -5442,6 +5467,7 @@ function openExEditor(id){
     if (ex){
       if (Array.isArray(ex.progressions) && ex.progressions.length) data.progressions = ex.progressions.slice();
       Object.assign(ex, data);
+      sanitizeSideSetTypesForExercise(ex);
     } else {
       data.id = "ex-"+uid();
       state.exercises.push(data);
@@ -5691,8 +5717,9 @@ function exSessionBest(ex, cs){
 }
 function setValTxt(ex, c){
   if (ex.mode==="time") return (c.time!=null ? c.time+"s" : "n/a");
-  if (ex.mode==="weight") return (c.reps||0)+"×"+fmtWeight(c.weight||0)+weightUnit()+perSideSuffix(ex);
-  return c.weight ? (c.reps+"×"+fmtWeight(c.weight)+weightUnit()+perSideSuffix(ex)) : (c.reps!=null ? c.reps+" reps"+perSideSuffix(ex) : "n/a");
+  const ps = (c.type==="left"||c.type==="right") ? " "+c.type : perSideSuffix(ex);
+  if (ex.mode==="weight") return (c.reps||0)+"×"+fmtWeight(c.weight||0)+weightUnit()+ps;
+  return c.weight ? (c.reps+"×"+fmtWeight(c.weight)+weightUnit()+ps) : (c.reps!=null ? c.reps+" reps"+ps : "n/a");
 }
 /* Epley 1RM estimator: 1RM = weight × (1 + reps / 30). Reps of 1 return
    the weight itself; anything above ~10 reps is an extrapolation, so the
@@ -7183,7 +7210,7 @@ function openAddEx(dayId, exId){
         ? '<label class="field" style="margin-top:.6rem"><span>Rest between sets (sec, blank = inherit)</span><input id="add-ex-rest" type="number" min="0" max="3600" step="5" placeholder="e.g. 120"/></label>'+
           '<p class="micro" id="add-rest-hint" style="margin-top:.2rem"></p>'
         : "")+
-      '<p class="micro" style="margin-top:.4rem">Set types: Regular · Warm-up (prep, excluded from progression) · Drop set (to failure, drop load, continue) · Failure (AMRAP to muscular failure). When the last session beat the stored target, inputs show that PR (beat-N), same as the Log tab.</p>'+
+      '<p class="micro" style="margin-top:.4rem">Set types: Regular · Warm-up (prep, excluded from progression) · Drop set (to failure, drop load, continue) · Failure (AMRAP to muscular failure). Single-arm / single-leg (per-side) exercises also offer Left and Right sets: each logs one side only, and volume counts that side once. When the last session beat the stored target, inputs show that PR (beat-N), same as the Log tab.</p>'+
       '<p class="micro" id="add-sync-note" style="margin-top:.4rem;color:var(--green)"></p>'+
       '<div class="btn-row"><button class="btn primary" id="add-ex-ok">'+(editing?'Save changes':'Add')+'</button><button class="btn" id="add-ex-cancel">Cancel</button></div>'+
     '</div>';
@@ -7216,12 +7243,14 @@ function openAddEx(dayId, exId){
       if (isFinite(single)) return single;
       return ex.defaultWeight||0;
     })();
-    const typeOpts = Object.keys(SET_TYPES).map(t=>'<option value="'+t+'">'+SET_TYPES[t].label+'</option>').join("");
+    const typeKeys = setTypeOptionsFor(ex);
+    const typeOpts = typeKeys.map(t=>'<option value="'+t+'">'+SET_TYPES[t].label+'</option>').join("");
     const showW = usesWeightFor(ex);
     let html = '<label class="field" style="margin-top:.4rem"><span>Target '+ (isTime?"hold":"reps") +' and set type, per set</span><div class="set-targets">';
     for (let i=0;i<n;i++){
       const v = (prevVals && prevVals[i]!=null && prevVals[i]!=="") ? prevVals[i] : fallback;
-      const t = (prevTypes && prevTypes[i]) || "regular";
+      const rawT = (prevTypes && prevTypes[i]) || "regular";
+      const t = typeKeys.indexOf(rawT)!==-1 ? rawT : "regular";
       html += '<label class="set-target"><span>Set '+(i+1)+'</span>'+
         '<input type="number" min="0" class="set-target-in" data-i="'+i+'" value="'+v+'"/>'+
         '<select class="set-type-in" data-i="'+i+'">'+typeOpts.replace('value="'+t+'"', 'value="'+t+'" selected')+'</select></label>';
@@ -7355,7 +7384,7 @@ function openAddEx(dayId, exId){
     const vals = readVals();
     const tys = readTypes();
     const wVals = readWeights();
-    const types = []; for (let i=0;i<n;i++) types[i] = tys[i] || "regular";
+    const types = []; for (let i=0;i<n;i++) types[i] = setTypeAllowedFor(ex, tys[i]) ? tys[i] : "regular";
     const entry = editing || { exId: ex.id, targetSets: n, reps: 0, time: 0, weight: 0 };
     entry.exId = ex.id; entry.targetSets = n; entry.setTypes = types;
     if (m==="time"){
@@ -7948,7 +7977,7 @@ function renderLogExerciseStep(s, day, step, total){
   const isPerSide = !!(ex && ex.perSide && ex.mode!=="time");
   const repsLabel = isPerSide ? 'Reps per side' : 'Actual reps';
   const weightLabel = "Weight "+weightUnit()+(isPerSide ? " (per hand/side)" : "");
-  const perSideHint = isPerSide ? ' <b>Per-side exercise:</b> 6 means 6 left + 6 right (12 total). Volume counts both sides.' : '';
+  const perSideHint = isPerSide ? ' <b>Per-side exercise:</b> 6 means 6 left + 6 right (12 total). Volume counts both sides. A Left or Right set logs one side only, and volume counts that side once.' : '';
   const setCells = entry.sets.map((set,i)=>{
     const cellState = logCellState(set);
     const plan = de;
@@ -7961,7 +7990,7 @@ function renderLogExerciseStep(s, day, step, total){
       '<div class="set-top"><span class="set-num">'+(i+1)+'<small>SET</small></span>'+
         (st!=="regular"?'<span class="set-type-badge '+st+'">'+SET_TYPES[st].tag+'</span>':"")+
         lastLogHtml(ex, i)+'</div>'+
-      (showReps ? numFieldHtml("s-reps", set.reps, 1, (st==="failure"?failLabel:st==="warmup"?'Warm-up reps':repsLabel), i) : "") +
+      (showReps ? numFieldHtml("s-reps", set.reps, 1, (st==="failure"?failLabel:st==="left"?'Left reps':st==="right"?'Right reps':st==="warmup"?'Warm-up reps':repsLabel), i) : "") +
       (showTime ? numFieldHtml("s-time", set.time, 0.5, (st==="failure"&&beat!=null ? 'Hold (s), beat '+beat+'s' : "Hold (s)"), i) : "") +
       (showWeight ? numFieldHtml("s-weight", set.weight, 2.5, weightLabel, i) : "") +
       effortSliderHtml(set, i)+
@@ -8100,7 +8129,7 @@ function renderLogRoundStep(s, day, step, total){
       '<div class="set-top"><span class="round-ex-name">'+esc(ex.name)+(isPS?' <span class="pill">per side</span>':"")+'</span>'+
         (st!=="regular"?'<span class="set-type-badge '+st+'">'+SET_TYPES[st].tag+'</span>':"")+
         '<span class="set-plan mono">'+planTxt+'</span></div>'+
-      lastLogHtml(ex, r) + (showReps ? numFieldHtml("s-reps", set.reps, 1, (st==="failure"?(beat!=null?'AMRAP reps, beat '+beat:'AMRAP reps (to failure)'):st==="warmup"?'Warm-up reps':(isPS?'Reps per side':'Actual reps')), r) : "") +
+      lastLogHtml(ex, r) + (showReps ? numFieldHtml("s-reps", set.reps, 1, (st==="failure"?(beat!=null?'AMRAP reps, beat '+beat:'AMRAP reps (to failure)'):st==="left"?'Left reps':st==="right"?'Right reps':st==="warmup"?'Warm-up reps':(isPS?'Reps per side':'Actual reps')), r) : "") +
       (showTime ? numFieldHtml("s-time", set.time, 0.5, (st==="failure"&&beat!=null?'Hold (s), beat '+beat+'s':"Hold (s)"), r) : "") +
       (showWeight ? numFieldHtml("s-weight", set.weight, 2.5, "Weight "+weightUnit()+(isPS?" (per hand/side)":""), r) : "") +
       effortSliderHtml(set, r)+
@@ -9093,7 +9122,10 @@ const SYSTEM_PROMPT = [
   "standard working set; 'warmup' = light prep, never counts toward progression;",
   "'drop' = taken to failure then load dropped and continued; 'failure' = AMRAP to",
   "complete muscular failure, no fixed target (performing it counts as a hit).",
-  "Drive progression from the regular/drop working sets; warm-up and failure sets",
+  "'left' and 'right' = one-side sets on a unilateral (per-side) exercise: reps count",
+  "one side only and volume counts that side once; a left+right pair equals one",
+  "regular per-side set.",
+  "Drive progression from the regular/drop/left/right working sets; warm-up and failure sets",
   "are intensity tools, not progression signals.",
   "The payload includes 'sessionType'. Judge progression against that type's zone",
   "(repetition continuum, ACSM position stand + Schoenfeld 2021):",
@@ -9146,7 +9178,10 @@ function systemPrompt(){
       "standard working set; 'warmup' = light prep, never counts toward progression;",
       "'drop' = taken to failure then load dropped and continued; 'failure' = AMRAP to",
       "complete muscular failure, no fixed target (performing it counts as a hit).",
-      "Drive progression from the regular/drop working sets; warm-up and failure sets",
+      "'left' and 'right' = one-side sets on a unilateral (per-side) exercise: reps count",
+      "one side only and volume counts that side once; a left+right pair equals one",
+      "regular per-side set.",
+      "Drive progression from the regular/drop/left/right working sets; warm-up and failure sets",
       "are intensity tools, not progression signals.",
       "The payload includes 'sessionType' AND the user's custom 'repZones'. Judge progression",
       "ONLY against the user's repZones (authoritative, set in Settings):",
@@ -12180,9 +12215,10 @@ function renderHistory(){
       const numCls = "hist-setnum" + (c.hit ? "" : " miss");
       const numTitle = c.hit ? ("Set " + (c.setIndex + 1)) : "Set " + (c.setIndex + 1) + " · below target";
       let valTxt;
+      const sidePs = (c.type === "left" || c.type === "right") ? " " + c.type : perSideSuffix(ex);
       if (ex && ex.mode === "time") valTxt = c.time + "s";
-      else if (ex && (ex.mode === "weight" || (c.weight != null && c.weight > 0))) valTxt = fmtWeight(c.weight != null ? c.weight : 0) + weightUnit() + " x " + c.reps + " reps" + perSideSuffix(ex);
-      else valTxt = (c.reps != null ? c.reps : "-") + " reps" + perSideSuffix(ex);
+      else if (ex && (ex.mode === "weight" || (c.weight != null && c.weight > 0))) valTxt = fmtWeight(c.weight != null ? c.weight : 0) + weightUnit() + " x " + c.reps + " reps" + sidePs;
+      else valTxt = (c.reps != null ? c.reps : "-") + " reps" + sidePs;
       const st = c.type && c.type !== "regular" ? ' <span class="set-type-badge ' + c.type + '">' + SET_TYPES[c.type].tag + '</span>' : '';
       const note = c.note ? '<span class="hist-setnote">' + esc(c.note) + '</span>' : '';
       let setVol = null;
@@ -12675,7 +12711,7 @@ function recoveryDoseForSet(ex, c){
   if (c.type === "failure") mult *= 1.35;
   else if (c.type === "drop") mult *= 1.2;
   if (c.hit === false) mult *= 1.25;
-  return 0.45 * volF * mult;
+  return 0.45 * volF * mult * sideSetWeightFactor(ex, c.type);
 }
 function muscleRecoveryAt(nowMs){
   const res = {};
@@ -13096,7 +13132,8 @@ function weeklyRadarData(nowMs){
       if (!gs.length) return;
       hit = true;
       const v = (typeof completedSetVolume === "function") ? completedSetVolume(ex, c) : null;
-      gs.forEach(g=>{ groups[g].sets++; if (v) groups[g].volumeKg += v; });
+      const sf = sideSetWeightFactor(ex, c.type);
+      gs.forEach(g=>{ groups[g].sets += sf; if (v) groups[g].volumeKg += v; });
     });
     if (hit) sessionCount++;
   });
@@ -13130,7 +13167,7 @@ function youMuscleRadarHtml(nowMs){
     const g = RADAR_GROUPS[i];
     const sc = (d.groups[g] && d.groups[g].sets) || 0;
     const vKg = Math.round((d.groups[g] && d.groups[g].volumeKg) || 0);
-    const tip = (RADAR_LABELS[g] || g) + (sc > 0 ? (" · " + sc + (sc === 1 ? " set" : " sets") + " · " + vKg + " kg") : " · rest");
+    const tip = (RADAR_LABELS[g] || g) + (sc > 0 ? (" · " + fmtSetsCount(sc) + (sc === 1 ? " set" : " sets") + " · " + vKg + " kg") : " · rest");
     return '<g class="radar-pt"><title>' + tip + '</title>' +
       '<circle cx="' + p[0].toFixed(1) + '" cy="' + p[1].toFixed(1) + '" r="7" fill="transparent" style="pointer-events:all"/>' +
       '<circle class="radar-dot" cx="' + p[0].toFixed(1) + '" cy="' + p[1].toFixed(1) + '" r="1.2" fill="var(--accent)"/></g>';
@@ -13142,7 +13179,7 @@ function youMuscleRadarHtml(nowMs){
     const file = "icon_muscles/" + (RADAR_ICON_FILE[g] || g) + ".png";
     const glyph = RADAR_GLYPHS[g] || "";
     const href = RADAR_FLATICON_URL[g] || "https://www.flaticon.com/free-icons/muscle";
-    return '<a class="wm-radar-ico' + (on ? " on" : "") + '" data-radar-muscle="' + g + '" href="' + href + '" target="_blank" rel="noopener" title="' + RADAR_LABELS[g] + (on ? " · " + (metric === "volume" ? Math.round(vals[i]) + " kg" : vals[i] + " sets") : " · rest") + '" style="left:' + (p[0] / 2).toFixed(2) + '%;top:' + (p[1] / 2).toFixed(2) + '%">' +
+    return '<a class="wm-radar-ico' + (on ? " on" : "") + '" data-radar-muscle="' + g + '" href="' + href + '" target="_blank" rel="noopener" title="' + RADAR_LABELS[g] + (on ? " · " + (metric === "volume" ? Math.round(vals[i]) + " kg" : fmtSetsCount(vals[i]) + " sets") : " · rest") + '" style="left:' + (p[0] / 2).toFixed(2) + '%;top:' + (p[1] / 2).toFixed(2) + '%">' +
       '<img src="' + file + '" alt="' + RADAR_LABELS[g] + '" loading="lazy" draggable="false" ondragstart="return false" onerror="this.remove()"/>' + glyph + '</a>';
   }).join("");
   const cap = d.sessionCount === 0
@@ -13258,7 +13295,8 @@ function weeklySplitData(nowMs){
       if (!gs.length) return;
       hit = true;
       const v = (typeof completedSetVolume === "function") ? completedSetVolume(ex, c) : null;
-      gs.forEach(g=>{ groups[g].sets++; if (v) groups[g].volumeKg += v; });
+      const sf = sideSetWeightFactor(ex, c.type);
+      gs.forEach(g=>{ groups[g].sets += sf; if (v) groups[g].volumeKg += v; });
     });
     if (hit) sessionCount++;
   });
@@ -13285,7 +13323,7 @@ function youSplitHtml(nowMs){
     return '<div class="rec-row" data-split-muscle="' + g + '">'+
       '<div class="rec-top"><span class="rec-name">' + g + '</span><span class="rec-pct">' + fmtVol(s.volumeKg) + ' ' + esc(weightUnit()) + '</span></div>'+
       '<div class="rec-bar"><div class="rec-fill" style="width:' + w + '%;background:var(--accent)"></div></div>'+
-      '<div class="rec-top" style="margin-top:.55rem"><span class="rec-sub" style="margin:0">Sets</span><span class="rec-pct">' + s.sets + '</span></div>'+
+      '<div class="rec-top" style="margin-top:.55rem"><span class="rec-sub" style="margin:0">Sets</span><span class="rec-pct">' + fmtSetsCount(s.sets) + '</span></div>'+
       '<div class="rec-bar"><div class="rec-fill" style="width:' + setsW + '%;background:#5C9CE6"></div></div>'+
       '<div class="rec-sub">' + sub + '</div></div>';
   }).join("");
@@ -13666,7 +13704,7 @@ function shareParseEntry(raw, pex){
   }
   if (Array.isArray(raw.ty)){
     // 'regular' is the implicit default, so only an explicit non-regular run is kept
-    const ty = raw.ty.slice(0, targetSets).map(t=>SET_TYPES[t] ? t : "regular");
+    const ty = raw.ty.slice(0, targetSets).map(t=> (SET_TYPES[t] && (!SET_TYPES[t].sideOnly || (pex.perSide && pex.mode!=="time"))) ? t : "regular");
     if (ty.some(t=>t !== "regular")) out.setTypes = ty;
   }
   if (raw.f === "strength" || raw.f === "hypertrophy") out.focus = raw.f;
@@ -14333,7 +14371,7 @@ function coachReadExercise(x){
     out.weight = shareNum(x.w, 0, 1000, 0, 0.5);
     out.setWeights = shareNumList(x.sw, sets, 0, 1000, 0.5) || Array.from({length:sets}, ()=>out.weight);
   }
-  if (Array.isArray(x.ty)) out.setTypes = x.ty.slice(0, sets).map(t=>SET_TYPES[t] ? t : "regular");
+  if (Array.isArray(x.ty)) out.setTypes = x.ty.slice(0, sets).map(t=> (SET_TYPES[t] && (!SET_TYPES[t].sideOnly || (out.perSide && mode!=="time"))) ? t : "regular");
   if (x.f === "strength" || x.f === "hypertrophy") out.focus = x.f;
   return out;
 }
@@ -14886,7 +14924,7 @@ function coachMergedPlan(ex, de, pe, fromUnit, unitNow){
     plan.weight = plan.setWeights[0];
   }
   if (Array.isArray(pe.setTypes) && pe.setTypes.length){
-    plan.setTypes = Array.from({length:n}, (_, i)=> SET_TYPES[pe.setTypes[i]] ? pe.setTypes[i] : (plan.setTypes[i] || "regular"));
+    plan.setTypes = Array.from({length:n}, (_, i)=> setTypeAllowedFor(ex, pe.setTypes[i]) ? pe.setTypes[i] : (plan.setTypes[i] || "regular"));
   }
   return plan;
 }
@@ -16013,12 +16051,25 @@ function youWeeksData(period){
    load factor / body weight that isn't set, or when it has neither.
    Per-side exercises (unilateral work like one-arm rows, split squats, or a
    dumbbell in each hand like lateral raises) log reps per side: 6 means
-   6 left + 6 right, so effectiveReps is doubled and volume counts both sides. */
-function sidesFactor(ex){ return (ex && ex.perSide) ? 2 : 1; }
+   6 left + 6 right, so effectiveReps is doubled and volume counts both sides.
+   A Left or Right set logs one side only, so effectiveReps is NOT doubled:
+   a left set + a right set add up to one regular per-side set. */
+function sidesFactor(ex, type){
+  if (!(ex && ex.perSide)) return 1;
+  return (type==="left" || type==="right") ? 1 : 2;
+}
+/* A one-side set is half of a full per-side working set for set counts and fatigue. */
+function sideSetWeightFactor(ex, type){
+  return (ex && ex.perSide && (type==="left" || type==="right")) ? 0.5 : 1;
+}
+function fmtSetsCount(n){
+  const v = Math.round((+n || 0) * 10) / 10;
+  return String(v);
+}
 function completedSetVolume(ex, c){
   if (!ex || ex.mode==="time") return null;  // isometric holds skipped for now
   if (!c || c.type==="warmup") return null;  // warm-ups are prep, not volume
-  const reps = (+c.reps||0) * sidesFactor(ex);
+  const reps = (+c.reps||0) * sidesFactor(ex, c.type);
   if (reps<=0) return null;
   const ext = (+c.weight)>0 ? +c.weight : 0;  // added load, e.g. a weighted vest (per side/hand when perSide)
   const lf  = (typeof ex.loadFactor==="number") ? ex.loadFactor : null;
