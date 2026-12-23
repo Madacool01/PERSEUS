@@ -1722,6 +1722,8 @@
     font-family: var(--font-mono); font-size: .68rem; letter-spacing: .06em;
     color: var(--ink-2); background: var(--paper-2); border: 1px solid var(--line); border-radius: 999px;
   }
+  button.last-log { cursor: pointer; }
+  button.last-log:hover, button.last-log:focus-visible { border-color: var(--accent); color: var(--ink); }
   /* Nothing logged yet for this set: a dashed, muted pill so the gap reads as
      "no data" instead of a missing element. */
   .last-log.is-empty {
@@ -4611,7 +4613,27 @@ function lastLogHtml(ex, setIndex){
   // silent gap where the "Previous:" pill would be.
   if (!last) return '<div class="last-log is-empty">No previous data</div>';
   const date = last.dateISO ? fmtDate(last.dateISO) : "";
-  return '<div class="last-log"'+(date?' title="'+esc("Last logged "+date)+'"':"")+'>'+esc(lastLoggedTxt(ex, last))+'</div>';
+  // Tapping the pill copies the last numbers into this set's inputs.
+  const attrs = ' data-fill-reps="'+(last.reps!=null?last.reps:"")+'" data-fill-time="'+(last.time!=null?last.time:"")+'" data-fill-weight="'+(last.weight!=null?last.weight:"")+'"';
+  const tip = (date ? "Last logged "+date+". " : "") + "Tap to fill these numbers.";
+  return '<button type="button" class="last-log" title="'+esc(tip)+'"'+attrs+'>'+esc(lastLoggedTxt(ex, last))+'</button>';
+}
+/* Tap a "Previous" pill: copy its reps, time and weight into the inputs of
+   that set. Fires input events so state, cell colour and rest follow as if
+   the numbers were typed. */
+function bindPrevFill(s){
+  $$(".last-log[data-fill-reps]", s).forEach(btn=>btn.addEventListener("click", ()=>{
+    const cell = btn.closest(".set-cell");
+    if (!cell) return;
+    [["s-reps","fillReps"],["s-time","fillTime"],["s-weight","fillWeight"]].forEach(pair=>{
+      const v = btn.dataset[pair[1]];
+      if (v==null || v==="") return;
+      const inp = cell.querySelector("."+pair[0]);
+      if (!inp) return;
+      inp.value = v;
+      inp.dispatchEvent(new Event("input", { bubbles:true }));
+    });
+  }));
 }
 /* plan text for a set in the logger, aware of set type */
 function setPlanTxt(de, ex, i, dayId){
@@ -8080,6 +8102,7 @@ function renderLogExerciseStep(s, day, step, total){
     });
   });
   bindSteppers(s);
+  bindPrevFill(s);
   bindRestBar(s, restBetween != null ? restBetween : restAfter);
   const next = ()=>{
     readFromDom();
@@ -8233,6 +8256,7 @@ function renderLogRoundStep(s, day, step, total){
     });
   });
   bindSteppers(s);
+  bindPrevFill(s);
   bindRestBar(s, roundRest);
   const next = ()=>{
     readPanels();
